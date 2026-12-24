@@ -1,14 +1,11 @@
 # AI Health & Fitness Planner Agent 🏋️‍♂️
 
-### 🎓 FREE Step-by-Step Tutorial 
-**👉 [Click here to follow our complete step-by-step tutorial](https://www.theunwindai.com/p/build-a-personal-health-and-fitness-ai-agent-using-google-gemini) and learn how to build this from scratch with detailed code walkthroughs, explanations, and best practices.**
-
 The **AI Health & Fitness Planner** is a personalized health and fitness Agent powered by Agno AI Agent framework. This app generates tailored dietary and fitness plans based on user inputs such as age, weight, height, activity level, dietary preferences, and fitness goals.
 
 ## Features
 
 - **Health Agent and Fitness Agent**
-    - The app has two phidata agents that are specialists in giving Diet advice and Fitness/workout advice respectively.
+    - The app has two Agno agents that are specialists in giving Diet advice and Fitness/workout advice respectively.
 
 - **Personalized Dietary Plans**:
   - Generates detailed meal plans (breakfast, lunch, dinner, and snacks).
@@ -23,34 +20,38 @@ The **AI Health & Fitness Planner** is a personalized health and fitness Agent p
 - **Interactive Q&A**: Allows users to ask follow-up questions about their plans.
 
 
-## Requirements
+## Files
 
-The application requires the following Python libraries:
+- `health_agent.py`: the whole app
+- `requirements.txt`: the Python libraries it needs, with the versions it was tested with
 
-- `agno`
-- `google-generativeai`
-- `streamlit`
+## Before you start
 
-Ensure these dependencies are installed via the `requirements.txt` file according to their mentioned versions
+Get a free Gemini API key from Google AI Studio: https://aistudio.google.com/apikey
 
-## How to Run
+Paste the key into the app's sidebar when it is running. Never put it in the code or on GitHub.
 
-Follow the steps below to set up and run the application:
-Before anything else, Please get a free Gemini API Key provided by Google AI here: https://aistudio.google.com/apikey
+## Run it on your computer
 
-1. **Clone the Repository**:
-   ```bash
-   git clone https://github.com/Shubhamsaboo/awesome-llm-apps.git
-   cd advanced_ai_agents/single_agent_apps/ai_health_fitness_agent
-   ```
+Open a terminal in this folder, then run:
 
-2. **Install the dependencies**
-    ```bash
-    pip install -r requirements.txt
-    ```
-3. **Run the Streamlit app**
-    ```bash
-    streamlit run health_agent.py
-    ```
+```bash
+pip install -r requirements.txt
+streamlit run health_agent.py
+```
 
+## Put it on Streamlit Community Cloud
 
+1. Upload `health_agent.py`, `requirements.txt` and `README.md` to the top level of your GitHub repository, replacing the old files.
+2. In Streamlit Community Cloud, set the main file to `health_agent.py`.
+3. After changing `requirements.txt`, choose **Reboot app** from the app's menu.
+
+The sidebar shows the app version, so you can check that the new files are live.
+
+## If a plan does not appear
+
+The app tries several Gemini models. If none of them works, it shows an error with technical details that name the cause.
+
+## Credits
+
+Based on the AI Health & Fitness Agent in [awesome-llm-apps](https://github.com/Shubhamsaboo/awesome-llm-apps).

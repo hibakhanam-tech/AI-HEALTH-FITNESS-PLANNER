@@ -1,12 +1,26 @@
+import time
+
 import streamlit as st
 from agno.agent import Agent
-from agno.run.agent import RunOutput
-from agno.run.base import RunStatus
+from agno.run.agent import RunEvent
 from agno.models.google import Gemini
 
-# Google's alias for its current Flash model, so the app keeps working when an
-# individual model version is retired.
-GEMINI_MODEL_ID = "gemini-flash-latest"
+APP_VERSION = "3.0"
+
+# Tried in order: if one model is retired, overloaded, too slow or over its
+# usage limit, the app moves on to the next one.
+GEMINI_MODEL_IDS = [
+    "gemini-flash-latest",
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-flash-lite-latest",
+]
+
+# Without a limit, a stuck Gemini request would keep the page loading forever.
+REQUEST_TIMEOUT_SECONDS = 60
+
+# If models are overloaded, wait this long and then try those ones once more.
+OVERLOAD_WAIT_SECONDS = 5
 
 st.set_page_config(
     page_title="AI Health & Fitness Planner",
@@ -44,18 +58,91 @@ st.markdown("""
     </style>
 """, unsafe_allow_html=True)
 
-def run_agent(agent, prompt):
-    """Run an agent and return its text.
+class GeminiError(Exception):
+    """Raised when no Gemini model could answer. Keeps the details of each attempt."""
 
-    Agno does not raise when the Gemini call fails: it returns the error message
-    as the content. Raise it here so it is never displayed as a plan or an answer.
-    """
-    response: RunOutput = agent.run(prompt)
-    if response.status == RunStatus.error:
-        raise RuntimeError(response.content or "The AI model returned an error.")
-    if not response.content:
-        raise RuntimeError("The AI model returned an empty response. Please try again.")
-    return response.content
+    def __init__(self, attempts):
+        self.attempts = attempts
+        super().__init__(attempts[-1][1])
+
+def build_model(model_id, api_key):
+    return Gemini(
+        id=model_id,
+        api_key=api_key,
+        client_params={"http_options": {"timeout": REQUEST_TIMEOUT_SECONDS * 1000}},
+        # Less hidden "thinking" before writing, so the reply starts sooner.
+        generation_config={"thinking_config": {"thinking_level": "low"}},
+    )
+
+def stream_reply(agent, prompt, title, live_text):
+    """Run an agent, showing its text on the page as it is written, and return the text."""
+    text = ""
+    for event in agent.run(prompt, stream=True):
+        # Agno reports a failed Gemini call as an event instead of raising.
+        if event.event == RunEvent.run_error.value:
+            raise RuntimeError(event.content or "The AI model returned an error.")
+        if event.event == RunEvent.run_content.value and event.content:
+            text += event.content
+            live_text.markdown(f"### {title}\n\n{text}")
+    if not text:
+        raise RuntimeError("The AI model returned an empty response.")
+    return text
+
+def run_agent(api_key, prompt, title, **agent_settings):
+    """Get a reply, trying each Gemini model in turn until one works."""
+    # Start with the model that worked last time, if there is one.
+    working = st.session_state.get("working_model")
+    model_ids = sorted(GEMINI_MODEL_IDS, key=lambda model_id: model_id != working)
+
+    attempts = []
+    live_text = st.empty()
+    for round_number in range(2):
+        overloaded = []
+        for model_id in model_ids:
+            live_text.markdown(f"### {title}")
+            try:
+                agent = Agent(model=build_model(model_id, api_key), **agent_settings)
+                text = stream_reply(agent, prompt, title, live_text)
+                st.session_state.working_model = model_id
+                return text
+            except Exception as e:
+                message = str(e)
+                attempts.append((model_id, message))
+                if is_key_problem(message):
+                    raise GeminiError(attempts)  # Another model would fail in the same way.
+                if "UNAVAILABLE" in message:
+                    overloaded.append(model_id)
+            finally:
+                live_text.empty()
+        if round_number == 1 or not overloaded:
+            break
+        live_text.info("Gemini is busy. Trying again in a few seconds...")
+        time.sleep(OVERLOAD_WAIT_SECONDS)
+        model_ids = overloaded
+    live_text.empty()
+    raise GeminiError(attempts)
+
+def is_key_problem(message):
+    return any(word in message for word in ("API key", "API_KEY", "PERMISSION_DENIED", "UNAUTHENTICATED"))
+
+def show_error(error):
+    message = str(error)
+    lowered = message.lower()
+    if is_key_problem(message):
+        st.error("❌ Google did not accept this API key. Check that you copied all of it, or create a new one in Google AI Studio.")
+    elif "timed out" in lowered or "timeout" in lowered or "deadline" in lowered:
+        st.error("❌ Gemini took too long to reply. Please try again in a minute.")
+    elif "RESOURCE_EXHAUSTED" in message:
+        st.error("❌ Your Gemini API key has reached its usage limit. Wait a while, or check your quota in Google AI Studio.")
+    elif "UNAVAILABLE" in message:
+        st.error("❌ Gemini is overloaded right now. Please try again in a minute.")
+    else:
+        st.error("❌ Something went wrong. The technical details below show the cause.")
+
+    with st.expander("Technical details", expanded=True):
+        for model_id, detail in getattr(error, "attempts", [("App", message)]):
+            st.markdown(f"**{model_id}**")
+            st.code(detail, language=None)
 
 def display_dietary_plan(plan_content):
     with st.expander("📋 Your Personalized Dietary Plan", expanded=True):
@@ -108,26 +195,21 @@ def main():
 
     with st.sidebar:
         st.header("🔑 API Configuration")
+        st.caption(f"App version {APP_VERSION}")
         gemini_api_key = st.text_input(
             "Gemini API Key",
             type="password",
             help="Enter your Gemini API key to access the service"
-        )
+        ).strip()
         
         if not gemini_api_key:
             st.warning("⚠️ Please enter your Gemini API Key to proceed")
             st.markdown("[Get your API key here](https://aistudio.google.com/apikey)")
             return
         
-        st.success("API Key accepted!")
+        st.success("API Key entered")
 
     if gemini_api_key:
-        try:
-            gemini_model = Gemini(id=GEMINI_MODEL_ID, api_key=gemini_api_key)
-        except Exception as e:
-            st.error(f"❌ Error initializing Gemini model: {e}")
-            return
-
         st.header("👤 Your Profile")
         
         col1, col2 = st.columns(2)
@@ -159,30 +241,6 @@ def main():
             st.session_state.plans_generated = False
             with st.spinner("Creating your perfect health and fitness routine..."):
                 try:
-                    dietary_agent = Agent(
-                        name="Dietary Expert",
-                        role="Provides personalized dietary recommendations",
-                        model=gemini_model,
-                        instructions=[
-                            "Consider the user's input, including dietary restrictions and preferences.",
-                            "Suggest a detailed meal plan for the day, including breakfast, lunch, dinner, and snacks.",
-                            "Provide a brief explanation of why the plan is suited to the user's goals.",
-                            "Focus on clarity, coherence, and quality of the recommendations.",
-                        ]
-                    )
-
-                    fitness_agent = Agent(
-                        name="Fitness Expert",
-                        role="Provides personalized fitness recommendations",
-                        model=gemini_model,
-                        instructions=[
-                            "Provide exercises tailored to the user's goals.",
-                            "Include warm-up, main workout, and cool-down exercises.",
-                            "Explain the benefits of each recommended exercise.",
-                            "Ensure the plan is actionable and detailed.",
-                        ]
-                    )
-
                     user_profile = f"""
                     Age: {age}
                     Weight: {weight}kg
@@ -193,7 +251,19 @@ def main():
                     Fitness Goals: {fitness_goals}
                     """
 
-                    meal_plan = run_agent(dietary_agent, user_profile)
+                    meal_plan = run_agent(
+                        gemini_api_key,
+                        user_profile,
+                        "🍽️ Writing your meal plan...",
+                        name="Dietary Expert",
+                        role="Provides personalized dietary recommendations",
+                        instructions=[
+                            "Consider the user's input, including dietary restrictions and preferences.",
+                            "Suggest a detailed meal plan for the day, including breakfast, lunch, dinner, and snacks.",
+                            "Provide a brief explanation of why the plan is suited to the user's goals.",
+                            "Focus on clarity, coherence, and quality of the recommendations.",
+                        ]
+                    )
                     dietary_plan = {
                         "why_this_plan_works": "High Protein, Healthy Fats, Moderate Carbohydrates, and Caloric Balance",
                         "meal_plan": meal_plan,
@@ -205,7 +275,19 @@ def main():
                         """
                     }
 
-                    routine = run_agent(fitness_agent, user_profile)
+                    routine = run_agent(
+                        gemini_api_key,
+                        user_profile,
+                        "🏋️‍♂️ Writing your exercise routine...",
+                        name="Fitness Expert",
+                        role="Provides personalized fitness recommendations",
+                        instructions=[
+                            "Provide exercises tailored to the user's goals.",
+                            "Include warm-up, main workout, and cool-down exercises.",
+                            "Explain the benefits of each recommended exercise.",
+                            "Ensure the plan is actionable and detailed.",
+                        ]
+                    )
                     fitness_plan = {
                         "goals": "Build strength, improve endurance, and maintain overall fitness",
                         "routine": routine,
@@ -223,7 +305,7 @@ def main():
                     st.session_state.qa_pairs = []
 
                 except Exception as e:
-                    st.error(f"❌ An error occurred: {e}")
+                    show_error(e)
 
         if st.session_state.plans_generated:
             display_dietary_plan(st.session_state.dietary_plan)
@@ -242,11 +324,10 @@ def main():
                         full_context = f"{context}\nUser Question: {question_input}"
 
                         try:
-                            agent = Agent(model=gemini_model, debug_mode=True, markdown=True)
-                            answer = run_agent(agent, full_context)
+                            answer = run_agent(gemini_api_key, full_context, "💬 Answering...", markdown=True)
                             st.session_state.qa_pairs.append((question_input, answer))
                         except Exception as e:
-                            st.error(f"❌ An error occurred while getting the answer: {e}")
+                            show_error(e)
 
             if st.session_state.qa_pairs:
                 st.header("💬 Q&A History")
