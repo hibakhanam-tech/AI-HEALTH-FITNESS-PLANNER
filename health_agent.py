@@ -1,7 +1,12 @@
 import streamlit as st
 from agno.agent import Agent
 from agno.run.agent import RunOutput
+from agno.run.base import RunStatus
 from agno.models.google import Gemini
+
+# Google's alias for its current Flash model, so the app keeps working when an
+# individual model version is retired.
+GEMINI_MODEL_ID = "gemini-flash-latest"
 
 st.set_page_config(
     page_title="AI Health & Fitness Planner",
@@ -38,6 +43,19 @@ st.markdown("""
     }
     </style>
 """, unsafe_allow_html=True)
+
+def run_agent(agent, prompt):
+    """Run an agent and return its text.
+
+    Agno does not raise when the Gemini call fails: it returns the error message
+    as the content. Raise it here so it is never displayed as a plan or an answer.
+    """
+    response: RunOutput = agent.run(prompt)
+    if response.status == RunStatus.error:
+        raise RuntimeError(response.content or "The AI model returned an error.")
+    if not response.content:
+        raise RuntimeError("The AI model returned an empty response. Please try again.")
+    return response.content
 
 def display_dietary_plan(plan_content):
     with st.expander("📋 Your Personalized Dietary Plan", expanded=True):
@@ -105,7 +123,7 @@ def main():
 
     if gemini_api_key:
         try:
-            gemini_model = Gemini(id="gemini-2.5-flash-preview-05-20", api_key=gemini_api_key)
+            gemini_model = Gemini(id=GEMINI_MODEL_ID, api_key=gemini_api_key)
         except Exception as e:
             st.error(f"❌ Error initializing Gemini model: {e}")
             return
@@ -138,6 +156,7 @@ def main():
             )
 
         if st.button("🎯 Generate My Personalized Plan", use_container_width=True):
+            st.session_state.plans_generated = False
             with st.spinner("Creating your perfect health and fitness routine..."):
                 try:
                     dietary_agent = Agent(
@@ -174,10 +193,10 @@ def main():
                     Fitness Goals: {fitness_goals}
                     """
 
-                    dietary_plan_response: RunOutput = dietary_agent.run(user_profile)
+                    meal_plan = run_agent(dietary_agent, user_profile)
                     dietary_plan = {
                         "why_this_plan_works": "High Protein, Healthy Fats, Moderate Carbohydrates, and Caloric Balance",
-                        "meal_plan": dietary_plan_response.content,
+                        "meal_plan": meal_plan,
                         "important_considerations": """
                         - Hydration: Drink plenty of water throughout the day
                         - Electrolytes: Monitor sodium, potassium, and magnesium levels
@@ -186,10 +205,10 @@ def main():
                         """
                     }
 
-                    fitness_plan_response: RunOutput = fitness_agent.run(user_profile)
+                    routine = run_agent(fitness_agent, user_profile)
                     fitness_plan = {
                         "goals": "Build strength, improve endurance, and maintain overall fitness",
-                        "routine": fitness_plan_response.content,
+                        "routine": routine,
                         "tips": """
                         - Track your progress regularly
                         - Allow proper rest between workouts
@@ -203,13 +222,13 @@ def main():
                     st.session_state.plans_generated = True
                     st.session_state.qa_pairs = []
 
-                    display_dietary_plan(dietary_plan)
-                    display_fitness_plan(fitness_plan)
-
                 except Exception as e:
                     st.error(f"❌ An error occurred: {e}")
 
         if st.session_state.plans_generated:
+            display_dietary_plan(st.session_state.dietary_plan)
+            display_fitness_plan(st.session_state.fitness_plan)
+
             st.header("❓ Questions about your plan?")
             question_input = st.text_input("What would you like to know?")
 
@@ -224,13 +243,7 @@ def main():
 
                         try:
                             agent = Agent(model=gemini_model, debug_mode=True, markdown=True)
-                            run_response: RunOutput = agent.run(full_context)
-
-                            if hasattr(run_response, 'content'):
-                                answer = run_response.content
-                            else:
-                                answer = "Sorry, I couldn't generate a response at this time."
-
+                            answer = run_agent(agent, full_context)
                             st.session_state.qa_pairs.append((question_input, answer))
                         except Exception as e:
                             st.error(f"❌ An error occurred while getting the answer: {e}")
